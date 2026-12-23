@@ -1,11 +1,14 @@
 import { db, getSetting, setSetting, uid, type Trip } from './db';
 import {
+  ACCURACY_LIMIT_M,
+  ACCURACY_TRACK_MAX_M,
   applyFix,
   detectStops,
   emptyState,
   geocodeStops,
   stateFromPoints,
   statsFromState,
+  type FixReason,
   type IncrementalState,
   type TrackPoint,
   type TripStats
@@ -17,6 +20,19 @@ export interface LivePoint {
   speed?: number;
 }
 
+export type GpsStatus = 'idle' | 'searching' | 'good' | 'weak' | 'coarse' | 'error';
+
+export interface GpsDiagnostics {
+  status: GpsStatus;
+  accuracy: number | null;
+  lastFixAt: number | null;
+  accepted: number;
+  rejected: number;
+  coarse: number;
+  reason: FixReason | null;
+  restarts: number;
+}
+
 export interface RecorderSnapshot {
   status: 'idle' | 'recording' | 'finishing';
   tripId: string | null;
@@ -25,6 +41,7 @@ export interface RecorderSnapshot {
   stats: TripStats;
   now: number;
   error: string | null;
+  gps: GpsDiagnostics;
 }
 
 const zeroStats: TripStats = {
@@ -36,6 +53,17 @@ const zeroStats: TripStats = {
   movingAvg: 0
 };
 
+const zeroGps: GpsDiagnostics = {
+  status: 'idle',
+  accuracy: null,
+  lastFixAt: null,
+  accepted: 0,
+  rejected: 0,
+  coarse: 0,
+  reason: null,
+  restarts: 0
+};
+
 let snap: RecorderSnapshot = {
   status: 'idle',
   tripId: null,
@@ -43,7 +71,8 @@ let snap: RecorderSnapshot = {
   points: [],
   stats: zeroStats,
   now: Date.now(),
-  error: null
+  error: null,
+  gps: zeroGps
 };
 
 const listeners = new Set<() => void>();
@@ -66,7 +95,15 @@ let pending: TrackPoint[] = [];
 let watchId: number | null = null;
 let flushTimer: ReturnType<typeof setInterval> | null = null;
 let tickTimer: ReturnType<typeof setInterval> | null = null;
+let restartTimer: ReturnType<typeof setTimeout> | null = null;
 let wake: any = null;
+let diag: GpsDiagnostics = { ...zeroGps };
+let lastWatchStart = 0;
+let lastWakeAttempt = 0;
+
+/** No accepted or rejected fix at all for this long ⇒ the watch has probably
+ *  stalled on Android; tear it down and start a fresh one. */
+const GPS_STALL_MS = 25000;
 
 function pushPoint(point: TrackPoint): void {
   allPoints.push(point);
@@ -99,25 +136,77 @@ async function flushPoints(): Promise<void> {
   }
 }
 
+function gpsStatusFor(accuracy: number | null): GpsStatus {
+  if (accuracy === null) return 'searching';
+  if (accuracy > ACCURACY_TRACK_MAX_M) return 'coarse';
+  if (accuracy > ACCURACY_LIMIT_M) return 'weak';
+  return 'good';
+}
+
 function onFix(pos: GeolocationPosition): void {
+  const accuracy = isFinite(pos.coords.accuracy) ? pos.coords.accuracy : null;
   const res = applyFix(state, {
     lat: pos.coords.latitude,
     lng: pos.coords.longitude,
     t: pos.timestamp || Date.now(),
     speed: pos.coords.speed,
-    accuracy: pos.coords.accuracy
+    accuracy: accuracy ?? Infinity
   });
-  if (!res.accepted || !res.point) return;
-  state = res.state;
-  pushPoint(res.point);
+
+  // Use arrival time for diagnostics so the stall watchdog is immune to any
+  // clock offset in the reported position timestamp.
+  diag.lastFixAt = Date.now();
+  diag.accuracy = accuracy;
+  diag.reason = res.reason;
+
+  if (res.accepted) {
+    diag.accepted += 1;
+    // Coarse points are shown but do not change distance/speed state.
+    state = res.state;
+    if (res.point) pushPoint(res.point);
+  } else {
+    diag.rejected += 1;
+    if (res.reason === 'coarse') diag.coarse += 1;
+  }
+
+  diag.status = gpsStatusFor(accuracy);
+  setSnap({ gps: diag, error: null });
 }
 
 function onGeoError(err: GeolocationPositionError): void {
-  let message = 'Location error.';
-  if (err.code === err.PERMISSION_DENIED) message = 'Location permission denied. Allow location access and try again.';
-  else if (err.code === err.POSITION_UNAVAILABLE) message = 'Location unavailable. Move to an open area.';
-  else if (err.code === err.TIMEOUT) message = 'Location timed out. Check GPS and try again.';
-  setSnap({ error: message });
+  if (err.code === err.PERMISSION_DENIED) {
+    diag.status = 'error';
+    setSnap({
+      gps: { ...diag, status: 'error' },
+      error: 'Location permission denied. Allow location access for TrackSide, then start again.'
+    });
+    return;
+  }
+
+  const now = Date.now();
+  const sinceFix = diag.lastFixAt === null ? Infinity : now - diag.lastFixAt;
+
+  // Android providers frequently emit a transient POSITION_UNAVAILABLE or
+  // TIMEOUT between good fixes. Restarting the watch on every one of those
+  // caused constant churn, so ignore anything while fixes are still flowing.
+  if (sinceFix < 10000) return;
+
+  diag.status = diag.lastFixAt === null ? 'error' : diag.status;
+  setSnap({
+    gps: { ...diag },
+    error:
+      err.code === err.TIMEOUT
+        ? 'No GPS fix yet. Keep the phone in open sky — retrying…'
+        : 'GPS position unavailable. Move to an open area — retrying…'
+  });
+  // Only tear down the watch if the signal really is gone.
+  scheduleRestart(8000);
+}
+
+function watchOptions(): PositionOptions {
+  // Fresh fixes only. maximumAge 0 avoids "teleporting" from a cached position
+  // when the app resumes after being backgrounded.
+  return { enableHighAccuracy: true, maximumAge: 0, timeout: 20000 };
 }
 
 function beginWatch(): void {
@@ -125,11 +214,32 @@ function beginWatch(): void {
     setSnap({ error: 'This browser does not support geolocation.' });
     return;
   }
-  watchId = navigator.geolocation.watchPosition(onFix, onGeoError, {
-    enableHighAccuracy: true,
-    maximumAge: 0,
-    timeout: 20000
-  });
+  lastWatchStart = Date.now();
+  watchId = navigator.geolocation.watchPosition(onFix, onGeoError, watchOptions());
+}
+
+function scheduleRestart(delay: number): void {
+  if (restartTimer) return;
+  restartTimer = setTimeout(() => {
+    restartTimer = null;
+    if (snap.status !== 'recording') return;
+    // Recovered in the meantime — no need to reset a healthy watch.
+    if (diag.lastFixAt !== null && Date.now() - diag.lastFixAt < 8000) return;
+    restartWatch();
+  }, delay);
+}
+
+/** Tear down the current watch and start a new one. Android occasionally stops
+ *  delivering callbacks after a screen-off/screen-on cycle or a GPS timeout. */
+function restartWatch(): void {
+  if (snap.status !== 'recording') return;
+  if (watchId !== null) {
+    navigator.geolocation.clearWatch(watchId);
+    watchId = null;
+  }
+  diag.restarts += 1;
+  beginWatch();
+  setSnap({ gps: { ...diag } });
 }
 
 function startTimers(): void {
@@ -138,18 +248,49 @@ function startTimers(): void {
   }, 8000);
   tickTimer = setInterval(() => {
     if (snap.status !== 'recording') return;
+
+    // Watchdog: a stalled Android geolocation watch produces no callbacks at
+    // all. If nothing has arrived since we started the current watch, restart.
+    const now = Date.now();
+    const lastSignal = diag.lastFixAt ?? lastWatchStart;
+    if (now - lastSignal > GPS_STALL_MS && now - lastWatchStart > GPS_STALL_MS) {
+      restartWatch();
+    }
+
+    // Re-acquire the wake lock if the OS dropped it (common on Samsung after a
+    // screen-off or when battery saver kicks in).
+    if (
+      document.visibilityState === 'visible' &&
+      !wake &&
+      now - lastWakeAttempt > 5000
+    ) {
+      void requestWake();
+    }
+
     setSnap({
-      now: Date.now(),
+      now,
       stats: statsFromState(state, startedAt),
-      points: mapPoints.slice()
+      points: mapPoints.slice(),
+      gps: diag
     });
   }, 1000);
 }
 
 async function requestWake(): Promise<void> {
+  if (wake) return;
+  lastWakeAttempt = Date.now();
   try {
     if ('wakeLock' in navigator) {
-      wake = await (navigator as any).wakeLock.request('screen');
+      const lock = await (navigator as any).wakeLock.request('screen');
+      wake = lock;
+      if (lock && typeof lock.addEventListener === 'function') {
+        lock.addEventListener('release', () => {
+          if (wake === lock) wake = null;
+          if (snap.status === 'recording' && document.visibilityState === 'visible') {
+            setTimeout(() => void requestWake(), 1000);
+          }
+        });
+      }
     }
   } catch {
     wake = null;
@@ -170,6 +311,10 @@ function stopTimers(): void {
     navigator.geolocation.clearWatch(watchId);
     watchId = null;
   }
+  if (restartTimer) {
+    clearTimeout(restartTimer);
+    restartTimer = null;
+  }
   if (flushTimer) {
     clearInterval(flushTimer);
     flushTimer = null;
@@ -187,6 +332,8 @@ function beginSession(tripId: string, startTs: number, points: TrackPoint[], ini
   mapPoints = points.map((p) => ({ lat: p.lat, lng: p.lng, speed: p.speed * 3.6 }));
   pending = [];
   state = initialState;
+  diag = { ...zeroGps, status: 'searching' };
+  lastWatchStart = Date.now();
   setSnap({
     status: 'recording',
     tripId,
@@ -194,7 +341,8 @@ function beginSession(tripId: string, startTs: number, points: TrackPoint[], ini
     points: mapPoints.slice(),
     stats: statsFromState(initialState, startTs),
     now: Date.now(),
-    error: null
+    error: null,
+    gps: diag
   });
   beginWatch();
   startTimers();
@@ -288,6 +436,7 @@ export async function endTrip(options: EndTripOptions = {}): Promise<string | nu
   allPoints = [];
   mapPoints = [];
   pending = [];
+  diag = { ...zeroGps };
   setSnap({
     status: 'idle',
     tripId: null,
@@ -295,7 +444,8 @@ export async function endTrip(options: EndTripOptions = {}): Promise<string | nu
     points: [],
     stats: zeroStats,
     now: Date.now(),
-    error: null
+    error: null,
+    gps: zeroGps
   });
   void geocodeStops(tripId);
   return tripId;
@@ -316,6 +466,7 @@ export async function discardTrip(): Promise<void> {
   allPoints = [];
   mapPoints = [];
   pending = [];
+  diag = { ...zeroGps };
   setSnap({
     status: 'idle',
     tripId: null,
@@ -323,7 +474,8 @@ export async function discardTrip(): Promise<void> {
     points: [],
     stats: zeroStats,
     now: Date.now(),
-    error: null
+    error: null,
+    gps: zeroGps
   });
 }
 
@@ -364,9 +516,16 @@ export function getRecorderSnapshot(): RecorderSnapshot {
 }
 
 if (typeof document !== 'undefined') {
-  document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState === 'visible' && snap.status === 'recording') {
-      void requestWake();
-    }
-  });
+  const onVisible = () => {
+    if (document.visibilityState !== 'visible' || snap.status !== 'recording') return;
+    void requestWake();
+    // Android may stop delivering watchPosition callbacks after the screen was
+    // off or the app was backgrounded. Force a clean watch when we come back.
+    const now = Date.now();
+    const lastSignal = diag.lastFixAt ?? lastWatchStart;
+    if (now - lastSignal > 5000) restartWatch();
+  };
+  document.addEventListener('visibilitychange', onVisible);
+  window.addEventListener('pageshow', onVisible);
+  window.addEventListener('focus', onVisible);
 }

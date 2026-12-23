@@ -25,7 +25,11 @@ export interface TripStats {
   movingAvg: number;
 }
 
-export const ACCURACY_LIMIT_M = 35;
+/** Accuracy (metres) that is good enough to add to distance and speed. */
+export const ACCURACY_LIMIT_M = 45;
+/** Accuracy (metres) that is still worth showing on the map. Beyond this the
+ *  fix is almost certainly a coarse/network location and is thrown away. */
+export const ACCURACY_TRACK_MAX_M = 1000;
 export const MAX_SPEED_KMH = 250;
 export const MOVING_SPEED_MS = 1.4;
 export const STOP_SPEED_MS = 1.5;
@@ -73,46 +77,94 @@ export interface FixInput {
   accuracy: number;
 }
 
+export type FixReason = 'ok' | 'invalid' | 'coarse' | 'stale' | 'spike';
+
 export interface FixResult {
+  /** True when the point should be stored/shown (it may still be too coarse to count). */
   accepted: boolean;
+  /** True when the fix contributed to distance, time and speed stats. */
+  counted: boolean;
   point: TrackPoint | null;
   state: IncrementalState;
+  reason: FixReason;
 }
 
 export function applyFix(state: IncrementalState, fix: FixInput): FixResult {
-  if (!isFinite(fix.lat) || !isFinite(fix.lng)) return { accepted: false, point: null, state };
-  if (fix.accuracy > ACCURACY_LIMIT_M) return { accepted: false, point: null, state };
+  if (!isFinite(fix.lat) || !isFinite(fix.lng)) {
+    return { accepted: false, counted: false, point: null, state, reason: 'invalid' };
+  }
+
+  const accuracy = isFinite(fix.accuracy) && fix.accuracy >= 0 ? fix.accuracy : Infinity;
+
+  // Coarse location (e.g. "Precise location" turned off) or garbage. Drop it so
+  // the route does not jump around, but report the reason so the UI can warn.
+  if (accuracy > ACCURACY_TRACK_MAX_M) {
+    return { accepted: false, counted: false, point: null, state, reason: 'coarse' };
+  }
+
+  // NaN speed keeps coarse points out of stop detection while still letting
+  // them appear on the map. They are never fed into distance or speed stats.
+  const point: TrackPoint = {
+    t: fix.t,
+    lat: fix.lat,
+    lng: fix.lng,
+    speed: Number.NaN,
+    accuracy
+  };
+
+  if (accuracy > ACCURACY_LIMIT_M) {
+    return { accepted: true, counted: false, point, state, reason: 'coarse' };
+  }
+
   const last = state.last;
   let distM = 0;
   let dtS = 0;
+
   if (last) {
     distM = haversineM(last, fix);
     dtS = (fix.t - last.t) / 1000;
-    if (dtS <= 0) return { accepted: false, point: null, state };
-    if (distM / dtS > MAX_SPEED_KMH / 3.6) return { accepted: false, point: null, state };
-    if (distM < 0.5) distM = 0;
+    if (dtS <= 0) {
+      return { accepted: true, counted: false, point, state, reason: 'stale' };
+    }
+
+    const uncertainty = Math.max(accuracy, last.accuracy);
+    const impliedMs = distM / dtS;
+
+    // Stationary GPS jitter: ignore small wobble that is inside the reported
+    // accuracy, otherwise a parked phone slowly "drives" a few hundred metres.
+    if (impliedMs < MOVING_SPEED_MS && distM < uncertainty) distM = 0;
+
+    // Teleport / bad fix. Keep the point on the map, but do not add the jump to
+    // distance. Re-anchor here so the next fix can be counted normally.
+    if (impliedMs > MAX_SPEED_KMH / 3.6 && distM > uncertainty * 2) {
+      return {
+        accepted: true,
+        counted: false,
+        point,
+        state: { ...state, last: { ...point, speed: 0 }, recentSpeeds: [] },
+        reason: 'spike'
+      };
+    }
   }
+
   const derivedMs = dtS > 0 ? distM / dtS : 0;
-  const speedMs =
+  let speedMs =
     fix.speed !== null && isFinite(fix.speed) && fix.speed >= 0 ? fix.speed : derivedMs;
-  const recent = [...state.recentSpeeds, speedMs].slice(-3);
+  if (speedMs > MAX_SPEED_KMH / 3.6) speedMs = derivedMs;
+
+  const recent = [...state.recentSpeeds, speedMs].slice(-5);
   const smoothed = median(recent);
+
+  point.speed = speedMs;
   const next: IncrementalState = {
     distanceKm: state.distanceKm + distM / 1000,
     movingS: state.movingS + (last ? (speedMs > MOVING_SPEED_MS ? dtS : 0) : 0),
     idleS: state.idleS + (last ? (speedMs <= MOVING_SPEED_MS ? dtS : 0) : 0),
     topSpeed: Math.max(state.topSpeed, smoothed * 3.6),
-    last: { t: fix.t, lat: fix.lat, lng: fix.lng, speed: speedMs, accuracy: fix.accuracy },
+    last: { t: point.t, lat: point.lat, lng: point.lng, speed: speedMs, accuracy },
     recentSpeeds: recent
   };
-  const point: TrackPoint = {
-    t: fix.t,
-    lat: fix.lat,
-    lng: fix.lng,
-    speed: speedMs,
-    accuracy: fix.accuracy
-  };
-  return { accepted: true, point, state: next };
+  return { accepted: true, counted: true, point, state: next, reason: 'ok' };
 }
 
 export function statsFromState(state: IncrementalState, startedAt: number, endedAt = Date.now()): TripStats {

@@ -5,9 +5,65 @@ import { useApp } from '../state';
 import { Card, Icon, Modal, PageHead, Stat } from '../components/UI';
 import { MapView } from '../components/MapView';
 import { fmtDistance, fmtDuration } from '../lib/format';
-import { discardTrip, endTrip, startTrip } from '../lib/recorder';
+import { discardTrip, endTrip, startTrip, type GpsStatus } from '../lib/recorder';
 import { useRecorder } from '../lib/useRecorder';
 import { lastOdometer } from '../lib/fuel';
+
+interface GpsMeta {
+  tone: 'ok' | 'warn' | 'err';
+  label: string;
+  hint: string;
+}
+
+function describeGps(status: GpsStatus): GpsMeta {
+  switch (status) {
+    case 'good':
+      return { tone: 'ok', label: 'GPS locked', hint: 'Strong signal — distance and speed are recording.' };
+    case 'weak':
+      return {
+        tone: 'warn',
+        label: 'Weak GPS',
+        hint: 'Low accuracy. Fixes this poor are skipped so distance stays honest — move away from roofs and tall buildings.'
+      };
+    case 'coarse':
+      return {
+        tone: 'err',
+        label: 'Approximate location only',
+        hint: 'Your phone is sharing an approximate position. Turn on Precise Location for TrackSide to record a real route.'
+      };
+    case 'error':
+      return { tone: 'err', label: 'No GPS signal', hint: 'Retrying automatically. Keep the phone in open sky.' };
+    case 'searching':
+      return { tone: 'warn', label: 'Searching for GPS…', hint: 'Getting the first fix can take 10–30 seconds outdoors.' };
+    default:
+      return { tone: 'warn', label: 'GPS idle', hint: 'Start a recording to begin tracking.' };
+  }
+}
+
+function GpsStrip({ gps, fixAgeS }: { gps: ReturnType<typeof useRecorder>['gps']; fixAgeS: number | null }) {
+  const meta = describeGps(gps.status);
+  return (
+    <div className={`gps-strip ${meta.tone}`} role="status" aria-live="polite">
+      <span className="gps-dot" aria-hidden="true" />
+      <div className="gps-copy">
+        <div className="gps-line">
+          <strong>{meta.label}</strong>
+          {gps.accuracy !== null && <span className="gps-chip">±{Math.round(gps.accuracy)} m</span>}
+          {gps.accepted > 0 && <span className="gps-chip">{gps.accepted} pts</span>}
+          {gps.restarts > 0 && <span className="gps-chip">restarted {gps.restarts}×</span>}
+        </div>
+        <span className="gps-hint">
+          {fixAgeS === null
+            ? 'Waiting for the first fix.'
+            : fixAgeS <= 1
+              ? 'Fix just now.'
+              : `Last fix ${fixAgeS}s ago.`}{' '}
+          {meta.hint}
+        </span>
+      </div>
+    </div>
+  );
+}
 
 export function Drive() {
   const { vehicle, nav } = useApp();
@@ -49,6 +105,9 @@ export function Drive() {
   const elapsed = rec.startedAt ? Math.max(0, (rec.now - rec.startedAt) / 1000) : 0;
   const liveAvg = elapsed > 0 ? rec.stats.distanceKm / (elapsed / 3600) : 0;
   const estimatedOdo = lastOdometer(fills, vehicle.initialOdo) + rec.stats.distanceKm;
+  const gps = rec.gps;
+  const fixAgeS = gps.lastFixAt ? Math.max(0, Math.round((rec.now - gps.lastFixAt) / 1000)) : null;
+  const waitTooLong = fixAgeS === null && elapsed > 12;
 
   const begin = async () => {
     setBusy(true);
@@ -114,16 +173,19 @@ export function Drive() {
           <Card title="Before you start">
             <ul className="check-list">
               <li>
+                <Icon name="check" size={16} /> Allow <strong>Precise Location</strong> for TrackSide. Approximate-only location cannot record a usable route.
+              </li>
+              <li>
+                <Icon name="check" size={16} /> On Samsung/Android set TrackSide battery usage to <strong>Unrestricted</strong> and turn off battery saver.
+              </li>
+              <li>
                 <Icon name="check" size={16} /> Keep the phone mounted and the screen on — TrackSide asks the browser to hold a wake lock.
               </li>
               <li>
-                <Icon name="check" size={16} /> Safari and Chrome may pause GPS if you lock the screen or switch apps. Keep TrackSide in the foreground.
+                <Icon name="check" size={16} /> Keep TrackSide in the foreground with a clear view of the sky; a metal roof or magnet mount can block GPS.
               </li>
               <li>
-                <Icon name="check" size={16} /> First fix can take up to 30 seconds outdoors. Distance is skipped until accuracy is good.
-              </li>
-              <li>
-                <Icon name="check" size={16} /> Ending the drive saves the trip instantly; stops are detected after 45 seconds.
+                <Icon name="check" size={16} /> First fix can take 10–30 seconds outdoors. Points with poor accuracy are skipped.
               </li>
             </ul>
           </Card>
@@ -158,7 +220,7 @@ export function Drive() {
       <PageHead
         eyebrow="Recording"
         title="Drive in progress"
-        sub={`${fmtDuration(elapsed)} elapsed · ${rec.points.length} GPS points`}
+        sub={`${fmtDuration(elapsed)} elapsed · ${rec.points.length} GPS points${gps.accuracy !== null ? ` · ±${Math.round(gps.accuracy)} m` : ''}`}
         action={
           <span className="pill live">
             <span className="live-dot" />
@@ -167,9 +229,39 @@ export function Drive() {
         }
       />
 
+      <GpsStrip gps={gps} fixAgeS={fixAgeS} />
+
       {rec.error && (
         <div className="alert error" role="alert">
           {rec.error}
+        </div>
+      )}
+
+      {gps.status === 'coarse' && (
+        <div className="alert warn" role="alert">
+          <strong>Precise location is off.</strong> Open Android Settings → Apps → TrackSide → Permissions →
+          Location and choose <strong>Precise</strong> (or “Use precise location”). TrackSide is receiving only an
+          approximate position, so the route and distance cannot be recorded.
+        </div>
+      )}
+
+      {waitTooLong && gps.status !== 'coarse' && (
+        <div className="alert info">
+          Still waiting for the first GPS fix. Go outdoors, make sure location is on, and keep TrackSide open.
+          It retries automatically.
+        </div>
+      )}
+
+      {gps.status === 'weak' && (
+        <div className="alert warn">
+          GPS accuracy is low (±{gps.accuracy !== null ? Math.round(gps.accuracy) : '?'} m). Poor fixes are being
+          skipped, so distance may lag until the signal improves.
+          {gps.accuracy !== null && gps.accuracy > 100 && (
+            <>
+              {' '}If this stays high, check that TrackSide is allowed <strong>Precise Location</strong> in Android
+              Settings → Apps → TrackSide → Permissions → Location.
+            </>
+          )}
         </div>
       )}
 
@@ -183,12 +275,6 @@ export function Drive() {
         <Stat label="Moving time" value={fmtDuration(rec.stats.movingS)} />
         <Stat label="Stopped" value={fmtDuration(rec.stats.idleS)} />
       </div>
-
-      {rec.points.length === 0 && (
-        <div className="alert info">
-          Waiting for a GPS fix… go outdoors or check that location permission is allowed.
-        </div>
-      )}
 
       <div className="row-actions sticky-actions">
         <button type="button" className="btn danger" onClick={() => setDiscardOpen(true)} disabled={busy}>
