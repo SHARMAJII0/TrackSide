@@ -2136,3 +2136,184 @@ button.list-row:hover {
     transition-duration: 0.01ms !important;
     }
 }
+
+/* TrackSide's warm roadbook visual system */
+:root {
+  color-scheme: light;
+  --primary-rgb: 198 95 67;
+  --primary: #c65f43;
+  --primary-hover: #aa4d35;
+  --primary-bright: #c65f43;
+  --focus: #284b4a;
+  --primary-contrast: #ffffff;
+  --bg: #f8efe7;
+  --bg-rgb: 248 239 231;
+  --bg-soft: #f3e5da;
+  --panel: #fffaf5;
+  --panel-rgb: 255 250 245;
+  --panel-2: #fdf4ed;
+  --panel-3: #f1b59c;
+  --line: #e6d3c6;
+  --line-strong: #cbb2a2;
+  --text: #284b4a;
+  --text-rgb: 40 75 74;
+  --text-strong: #1d3938;
+  --muted: #5f7470;
+  --muted-2: #758783;
+  --success: #3f8277;
+  --success-text: #276a60;
+  --success-rgb: 63 130 119;
+  --warning: #b9781c;
+  --warning-text: #8a5917;
+  --warning-rgb: 185 120 28;
+  --danger: #b84f3c;
+  --danger-text: #9d3e30;
+  --danger-rgb: 184 79 60;
+  --info: #477b96;
+  --info-rgb: 71 123 150;
+  --shadow-1: 0 10px 28px rgba(86, 55, 39, 0.08), 0 2px 6px rgba(86, 55, 39, 0.04);
+  --shadow-2: 0 22px 56px rgba(86, 55, 39, 0.14), 0 6px 16px rgba(86, 55, 39, 0.08);
+  --font: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+}
+
+body {
+  background:
+    radial-gradient(850px 520px at 105% -8%, rgb(241 181 156 / 0.46), transparent 62%),
+    radial-gradient(720px 500px at -14% 17%, rgb(211 232 217 / 0.62), transparent 62%),
+    var(--bg);
+}
+
+.topbar {
+  padding: calc(15px + env(safe-area-inset-top)) 28px 14px;
+  background: rgb(var(--bg-rgb) / 0.88);
+  border-bottom-color: rgb(40 75 74 / 0.1);
+  backdrop-filter: blur(16px);
+}
+
+.brand-mark {
+  border-radius: 12px;
+  background: linear-gradient(145deg, #284b4a, #386664);
+  box-shadow: 0 9px 20px rgb(40 75 74 / 0.2);
+}
+
+.brand-text { color: var(--text-strong); letter-spacing: 0.16em; }
+.brand-text span { color: var(--primary); }
+.vehicle-select, .icon-btn { background-color: rgb(255 250 245 / 0.78); border-color: rgb(40 75 74 / 0.16); }
+.icon-btn:hover, .icon-btn.active { color: var(--primary); border-color: var(--primary); background: #fff5ef; }
+
+.nav {
+  position: relative;
+  gap: 7px;
+  padding: 9px 28px;
+  background: rgb(var(--bg-rgb) / 0.64);
+  border-bottom-color: rgb(40 75 74 / 0.08);
+}
+
+.nav-item { border-radius: 999px; padding: 9px 15px; color: var(--muted); }
+.nav-item:hover { color: var(--text); background: rgb(40 75 74 / 0.055); }
+.nav-item.active { color: var(--text-strong); background: #fffaf5; box-shadow: 0 4px 12px rgb(81 54 40 / 0.08); }
+.nav-item.active::after {
+  content: "";
+  position: absolute;
+  bottom: -9px;
+  left: 28%;
+  width: 44%;
+  height: 3px;
+  border-radius: 99px 99px 0 0;
+  background: var(--primary);
+  animation: nav-indicator 420ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.main { max-width: 1180px; padding: 34px 28px 96px; }
+.page { gap: 20px; }
+.page-head h1 { color: var(--text-strong); font-size: clamp(1.75rem, 3vw, 2.45rem); letter-spacing: -0.045em; }
+.page-sub { max-width: 58ch; color: var(--muted); font-size: 0.92rem; }
+.eyebrow { color: var(--primary); letter-spacing: 0.14em; }
+
+.card {
+  border-radius: 16px;
+  padding: 20px;
+  background: rgb(var(--panel-rgb) / 0.88);
+  border-color: rgb(40 75 74 / 0.1);
+  box-shadow: var(--shadow-1);
+  transition: transform 220ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 220ms ease, border-color 220ms ease;
+}
+
+@media (hover: hover) {
+  .card:hover {
+    transform: translateY(-4px);
+    border-color: rgb(var(--primary-rgb) / 0.5);
+    box-shadow: 0 18px 38px rgb(86 55 39 / 0.13), 0 0 0 3px rgb(241 181 156 / 0.24);
+  }
+}
+
+.card-head h2, .stat-label { color: var(--muted); }
+.stat { border-color: rgb(40 75 74 / 0.1); background: #fffdf9; box-shadow: 0 2px 0 rgb(255 255 255 / 0.7) inset; }
+.stat-value { color: var(--text-strong); }
+.stat.tone-red .stat-value { color: var(--primary); }
+.stat.tone-green .stat-value { color: var(--success-text); }
+.stat.tone-amber .stat-value { color: var(--warning-text); }
+
+.hero-card {
+  position: relative;
+  overflow: hidden;
+  border-color: rgb(var(--primary-rgb) / 0.34);
+  background:
+    radial-gradient(600px 270px at 100% 0%, rgb(241 181 156 / 0.75), transparent 62%),
+    linear-gradient(135deg, #fffaf5, #f5e3d5);
+  box-shadow: var(--shadow-2);
+}
+.hero-card::after { content: ""; position: absolute; width: 220px; height: 220px; right: -82px; bottom: -128px; border: 34px solid rgb(40 75 74 / 0.08); border-radius: 50%; }
+.hero-top { position: relative; z-index: 1; }
+.hero-odo { color: var(--text-strong); }
+.hero-odo span, .hero-note { color: var(--muted); }
+
+.btn { position: relative; overflow: hidden; border-radius: 999px; font-weight: 700; transition: transform 140ms ease, background 160ms ease, box-shadow 160ms ease, border-color 160ms ease; }
+.btn:active { transform: scale(0.97); }
+.btn.primary { background: var(--primary); box-shadow: 0 9px 18px rgb(var(--primary-rgb) / 0.24); }
+.btn.primary:hover { background: var(--primary-hover); box-shadow: 0 12px 24px rgb(var(--primary-rgb) / 0.3); }
+.btn.primary::after { content: ""; position: absolute; inset: 0; background: linear-gradient(105deg, transparent 30%, rgb(255 255 255 / 0.35) 47%, transparent 63%); transform: translateX(-130%); transition: transform 600ms ease; }
+.btn.primary:hover::after { transform: translateX(130%); }
+.btn.ghost { background: rgb(255 250 245 / 0.72); border-color: rgb(40 75 74 / 0.18); }
+.btn.ghost:hover { background: #fff5ef; border-color: rgb(var(--primary-rgb) / 0.55); }
+.btn.danger { color: var(--danger-text); border-color: rgb(var(--danger-rgb) / 0.35); }
+
+.banner-live { border-color: rgb(var(--primary-rgb) / 0.36); background: #fff0e8; color: var(--text-strong); box-shadow: var(--shadow-1); }
+.pill.live, .chip.active { color: var(--primary); border-color: rgb(var(--primary-rgb) / 0.38); background: #fff0e8; }
+.live-dot { background: var(--primary); }
+
+.input, .vehicle-select { border-color: rgb(40 75 74 / 0.18); background-color: #fffdf9; }
+.input:focus, .vehicle-select:focus { border-color: var(--primary); box-shadow: 0 0 0 3px rgb(241 181 156 / 0.55); outline: none; }
+.field-label { color: var(--text-strong); }
+.list.card.tight, .vehicle-stats, .summary-strip, .range-row, .odo-row { background: rgb(253 244 237 / 0.66); border-color: rgb(40 75 74 / 0.1); }
+.list-row:hover { background: #fff5ef; }
+.list-icon { color: var(--primary); background: #fff0e8; border-color: rgb(var(--primary-rgb) / 0.19); }
+.badge.red { color: var(--primary); background: #fff0e8; }
+.badge.green { color: var(--success-text); background: rgb(var(--success-rgb) / 0.12); }
+.modal-backdrop { background: rgb(40 75 74 / 0.36); backdrop-filter: blur(7px); }
+.modal { background: #fffaf5; border-color: rgb(40 75 74 / 0.15); box-shadow: var(--shadow-2); }
+.modal-head, .modal-foot { border-color: rgb(40 75 74 / 0.1); }
+.bottom-nav { background: rgb(255 250 245 / 0.94); border-color: rgb(40 75 74 / 0.1); backdrop-filter: blur(18px); }
+.bottom-item.active { color: var(--text-strong); }
+.bottom-item.active .bottom-icon { color: var(--primary); background: #fff0e8; }
+.map-wrap { border-color: rgb(40 75 74 / 0.14); box-shadow: var(--shadow-1); }
+.map-stats, .map-legend { background: rgb(255 250 245 / 0.92); border-color: rgb(40 75 74 / 0.14); box-shadow: var(--shadow-1); }
+.map-stats strong { color: var(--text-strong); }
+.leaflet-container { background: #e7ddd1; }
+
+.reveal { opacity: 0; transform: translateY(18px); }
+.reveal.is-visible { animation: reveal-up 450ms cubic-bezier(0.22, 1, 0.36, 1) var(--reveal-delay, 0ms) both; }
+@keyframes reveal-up { from { opacity: 0; transform: translateY(18px); } to { opacity: 1; transform: translateY(0); } }
+@keyframes nav-indicator { from { opacity: 0; transform: scaleX(0.35); } to { opacity: 1; transform: scaleX(1); } }
+
+@media (max-width: 720px) {
+  .topbar { padding: calc(12px + env(safe-area-inset-top)) 16px 12px; }
+  .main { padding: 24px 16px 108px; }
+  .hero-card { padding: 20px; }
+  .card { padding: 17px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .reveal, .reveal.is-visible { opacity: 1 !important; transform: none !important; animation: none !important; }
+  .btn.primary::after { display: none; }
+}

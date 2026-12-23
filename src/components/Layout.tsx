@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react';
+import { useEffect, type ReactNode } from 'react';
 import { Icon } from './UI';
 import { useApp, type Route, type RouteName } from '../state';
 import type { Vehicle } from '../lib/db';
@@ -23,6 +23,29 @@ export function Layout({
   const recorder = useRecorder();
   const recording = recorder.status === 'recording';
   const activeName = route.name === 'trip' ? 'history' : route.name;
+
+  useEffect(() => {
+    const items = Array.from(document.querySelectorAll<HTMLElement>('.main .page > *'));
+    if (!items.length) return;
+
+    items.forEach((item, index) => {
+      item.classList.add('reveal');
+      item.style.setProperty('--reveal-delay', `${Math.min(index * 60, 360)}ms`);
+    });
+
+    const observer = new IntersectionObserver(
+      (entries) => {
+        entries.forEach((entry) => {
+          if (!entry.isIntersecting) return;
+          entry.target.classList.add('is-visible');
+          observer.unobserve(entry.target);
+        });
+      },
+      { threshold: 0.08 }
+    );
+    items.forEach((item) => observer.observe(item));
+    return () => observer.disconnect();
+  }, [route.name, route.name === 'trip' ? route.id : '']);
 
   const onSelect = (value: string) => {
     if (value === '__add') {
