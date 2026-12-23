@@ -27,9 +27,10 @@ export function Dashboard() {
   const weekStart = startOfWeek();
   const weekTrips = trips.filter((t) => t.startedAt >= weekStart);
   const weekKm = weekTrips.reduce((sum, t) => sum + t.distanceKm, 0);
-  const monthSpend = fills
-    .filter((f) => f.at >= monthStart())
-    .reduce((sum, f) => sum + f.amount, 0);
+  const monthStartTs = monthStart();
+  const monthTrips = trips.filter((t) => t.startedAt >= monthStartTs);
+  const monthFills = fills.filter((f) => f.at >= monthStartTs);
+  const monthSpend = monthFills.reduce((sum, f) => sum + f.amount, 0);
   const latestFill = [...fills].sort((a, b) => b.at - a.at || b.createdAt - a.createdAt)[0];
   const odo = fills.length
     ? lastOdometer(fills, vehicle?.initialOdo ?? 0)
@@ -87,8 +88,8 @@ export function Dashboard() {
 
       <div className="stats-grid">
         <Stat label="This week" value={weekKm.toFixed(weekKm < 10 ? 1 : 0)} unit="km" hint={`${weekTrips.length} drive${weekTrips.length === 1 ? '' : 's'}`} />
-        <Stat label="Latest mileage" value={fmtMileage(summary.rows.find((r) => r.kmpl !== null)?.kmpl, units)} hint="Full-tank method" />
-        <Stat label="Fuel this month" value={fmtMoney(monthSpend)} hint={`${fills.filter((f) => f.at >= monthStart()).length} fill-ups`} tone="amber" />
+        <Stat label="Latest full-tank mileage" value={fmtMileage(summary.rows.find((r) => r.kmpl !== null)?.kmpl, units)} hint="Between full tanks" />
+        <Stat label="Fuel this month" value={fmtMoney(monthSpend)} hint={`${monthFills.length} fill-ups`} tone="amber" />
         <Stat label="Cost per km" value={summary.costPerKm !== null ? fmtMoney(summary.costPerKm, 2) : '—'} hint="Fuel only" />
       </div>
 
@@ -164,7 +165,7 @@ export function Dashboard() {
         <div className="mini-grid">
           <div>
             <div className="stat-label">Distance</div>
-            <div className="num strong">{fmtDistance(trips.filter((t) => t.startedAt >= monthStart()).reduce((s, t) => s + t.distanceKm, 0))}</div>
+            <div className="num strong">{fmtDistance(monthTrips.reduce((s, t) => s + t.distanceKm, 0))}</div>
           </div>
           <div>
             <div className="stat-label">Fuel spend</div>
@@ -172,7 +173,7 @@ export function Dashboard() {
           </div>
           <div>
             <div className="stat-label">Fills</div>
-            <div className="num strong">{fills.filter((f) => f.at >= monthStart()).length}</div>
+            <div className="num strong">{monthFills.length}</div>
           </div>
           <div>
             <div className="stat-label">Best mileage</div>

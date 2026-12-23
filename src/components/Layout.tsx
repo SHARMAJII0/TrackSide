@@ -34,6 +34,44 @@ export function Layout({
 
   return (
     <div className="app">
+      <a
+        href="#main"
+        className="skip-link"
+        style={{ position: 'absolute', left: '-9999px', top: 'auto', width: '1px', height: '1px', overflow: 'hidden' }}
+        onFocus={(e) => {
+          Object.assign(e.currentTarget.style, {
+            left: '12px',
+            top: '12px',
+            width: 'auto',
+            height: 'auto',
+            padding: '10px 14px',
+            overflow: 'visible',
+            background: 'var(--bg-1)',
+            color: 'var(--ink)',
+            border: '1px solid var(--focus)',
+            borderRadius: '10px',
+            zIndex: '10000'
+          });
+        }}
+        onBlur={(e) => {
+          Object.assign(e.currentTarget.style, {
+            position: 'absolute',
+            left: '-9999px',
+            top: 'auto',
+            width: '1px',
+            height: '1px',
+            padding: '',
+            overflow: 'hidden',
+            background: '',
+            color: '',
+            border: '',
+            borderRadius: '',
+            zIndex: ''
+          });
+        }}
+      >
+        Skip to content
+      </a>
       <header className="topbar">
         <button type="button" className="brand" onClick={() => nav({ name: 'home' })}>
           <span className="brand-mark">
@@ -44,23 +82,31 @@ export function Layout({
           </span>
         </button>
         <div className="topbar-right">
-          <select
-            className="vehicle-select"
-            value={activeVehicleId ?? ''}
-            onChange={(e) => onSelect(e.target.value)}
-            aria-label="Active vehicle"
-          >
-            {vehicles.map((v) => (
-              <option key={v.id} value={v.id}>
-                {v.name}
-              </option>
-            ))}
-            <option value="__add">+ Add vehicle</option>
-          </select>
+          <label className="vehicle-select-wrap" style={{ minWidth: 0 }}>
+            <span className="sr-only" style={{ position: 'absolute', width: 1, height: 1, padding: 0, margin: -1, overflow: 'hidden', clip: 'rect(0,0,0,0)', whiteSpace: 'nowrap', border: 0 }}>
+              Active vehicle
+            </span>
+            <select
+              className="vehicle-select"
+              value={activeVehicleId ?? ''}
+              onChange={(e) => onSelect(e.target.value)}
+              aria-label="Active vehicle"
+              title={vehicles.find((v) => v.id === activeVehicleId)?.name ?? 'Active vehicle'}
+              style={{ maxWidth: 'min(42vw, 240px)', textOverflow: 'ellipsis' }}
+            >
+              {vehicles.map((v) => (
+                <option key={v.id} value={v.id}>
+                  {v.name}
+                </option>
+              ))}
+              <option value="__add">+ Add vehicle</option>
+            </select>
+          </label>
           <button
             type="button"
             className={`icon-btn ${route.name === 'settings' ? 'active' : ''}`}
             aria-label="Settings"
+            aria-current={route.name === 'settings' ? 'page' : undefined}
             onClick={() => nav({ name: 'settings' })}
           >
             <Icon name="gear" />

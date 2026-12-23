@@ -47,8 +47,8 @@ export function Insights() {
   }
 
   const tripKm = trips.reduce((s, t) => s + t.distanceKm, 0);
-  const totalKm = Math.max(summary.totalDistance, tripKm);
-  const costPerKm = totalKm > 0 ? summary.totalSpend / totalKm : null;
+  // Keep the denominator fuel-based: GPS distance is a different, incomplete measure.
+  const costPerKm = summary.totalDistance > 0 ? summary.totalSpend / summary.totalDistance : null;
   const latestKmpl = measured.length ? (measured[measured.length - 1].kmpl as number) : null;
   const range = vehicle?.tankLitres && latestKmpl !== null ? Math.round(vehicle.tankLitres * latestKmpl) : null;
 
@@ -57,22 +57,24 @@ export function Insights() {
       <PageHead eyebrow="Telemetry" title="Insights" sub="Mileage, spend and range — built only from your own fill-ups." />
 
       {fills.length === 0 && trips.length === 0 ? (
-        <Empty icon="chart" title="No data yet" body="Log drives and full-tank fill-ups and this page turns into your pit wall.">
-          <div className="row-actions">
-            <button type="button" className="btn primary" onClick={() => nav({ name: 'addfill' })}>
-              Add fill-up
-            </button>
-            <button type="button" className="btn ghost" onClick={() => nav({ name: 'drive' })}>
-              Start drive
-            </button>
-          </div>
-        </Empty>
+        <div role="status" aria-live="polite">
+          <Empty icon="chart" title="No data yet" body="Log drives and full-tank fill-ups and this page turns into your pit wall.">
+            <div className="row-actions">
+              <button type="button" className="btn primary" onClick={() => nav({ name: 'addfill' })}>
+                Add fill-up
+              </button>
+              <button type="button" className="btn ghost" onClick={() => nav({ name: 'drive' })}>
+                Start drive
+              </button>
+            </div>
+          </Empty>
+        </div>
       ) : (
         <>
           <div className="stats-grid">
             <Stat label="Overall mileage" value={fmtMileage(summary.overallKmpl, units)} tone="green" hint={`${summary.fullCount} full tanks`} />
             <Stat label="Total fuel spend" value={fmtMoney(summary.totalSpend)} hint={`${summary.totalLitres.toFixed(1)} L`} tone="amber" />
-            <Stat label="Cost per km" value={costPerKm !== null ? fmtMoney(costPerKm, 2) : '—'} hint="Fuel spend ÷ distance" />
+            <Stat label="Cost per km" value={costPerKm !== null ? fmtMoney(costPerKm, 2) : '—'} hint="Measured between full tanks" />
             <Stat
               label="Full-tank range"
               value={range !== null ? `~${range}` : '—'}
@@ -83,7 +85,7 @@ export function Insights() {
 
           {mileageData.length >= 2 ? (
             <Card title={`Mileage trend (${mileageUnit(units)})`}>
-              <LineChart data={mileageData} format={(v) => v.toFixed(1)} color="#22c55e" />
+              <LineChart data={mileageData} format={(v) => v.toFixed(1)} color="var(--success)" />
               <p className="muted small">Each point is one full tank. Partial fills are folded into the next full tank.</p>
             </Card>
           ) : (

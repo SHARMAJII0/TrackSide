@@ -8,6 +8,7 @@ import {
   geocodeStops,
   stateFromPoints,
   statsFromState,
+  isFiniteNumber,
   type FixReason,
   type IncrementalState,
   type TrackPoint,
@@ -92,6 +93,13 @@ let state: IncrementalState = emptyState();
 let allPoints: TrackPoint[] = [];
 let mapPoints: LivePoint[] = [];
 let pending: TrackPoint[] = [];
+/** Points handed to the current flush but not yet confirmed persisted. */
+let activeBatch: TrackPoint[] = [];
+/** A single flush runs at a time; end/discard wait for (or cancel) this promise. */
+let flushInFlight: Promise<void> | null = null;
+/** Incremented whenever a session ends so a late flush cannot write to it. */
+let sessionToken = 0;
+let storageError: string | null = null;
 let watchId: number | null = null;
 let flushTimer: ReturnType<typeof setInterval> | null = null;
 let tickTimer: ReturnType<typeof setInterval> | null = null;
@@ -112,17 +120,37 @@ function pushPoint(point: TrackPoint): void {
   if (pending.length >= 40) void flushPoints();
 }
 
-async function flushPoints(): Promise<void> {
-  if (!currentTripId) return;
+function reportStorageError(message: string): void {
+  storageError = message;
+  setSnap({ error: message });
+}
+
+function clearStorageError(): void {
+  if (!storageError) return;
+  storageError = null;
+  setSnap({ error: null });
+}
+
+/** Persist one batch. Returns false only when the points themselves failed to
+ *  write; a stats-update failure must not requeue points (they are already on
+ *  disk), otherwise the next flush would duplicate them. */
+async function flushBatch(token: number): Promise<boolean> {
+  if (token !== sessionToken || !currentTripId) return true;
+  const tripId = currentTripId;
+  if (!pending.length && !startedAt) return true;
+
   const batch = pending;
   pending = [];
+  activeBatch = batch;
   try {
     if (batch.length) {
-      await db.points.bulkAdd(batch.map((p) => ({ ...p, tripId: currentTripId! })));
+      await db.points.bulkAdd(batch.map((p) => ({ ...p, tripId })));
     }
+    activeBatch = [];
+    if (token !== sessionToken || currentTripId !== tripId) return true;
     if (startedAt) {
       const stats = statsFromState(state, startedAt);
-      await db.trips.update(currentTripId, {
+      await db.trips.update(tripId, {
         distanceKm: stats.distanceKm,
         movingS: stats.movingS,
         idleS: stats.idleS,
@@ -131,8 +159,51 @@ async function flushPoints(): Promise<void> {
         movingAvg: stats.movingAvg
       });
     }
+    clearStorageError();
+    return true;
   } catch {
-    /* storage errors are surfaced at the end of the trip */
+    if (activeBatch.length) {
+      // Not confirmed persisted: put the whole batch back, ahead of anything
+      // that arrived meanwhile, so nothing is lost and nothing is written twice.
+      pending = [...activeBatch, ...pending];
+      activeBatch = [];
+    }
+    if (token === sessionToken && currentTripId === tripId) {
+      reportStorageError('Could not save GPS points. They will be retried automatically.');
+    }
+    return false;
+  }
+}
+
+/** Serialised flush: concurrent/periodic callers share one in-flight promise.
+ *  Drains everything queued while a flush was running. */
+function flushPoints(): Promise<void> {
+  if (flushInFlight) return flushInFlight;
+  const token = sessionToken;
+  let lastOk = true;
+  const run = async (): Promise<void> => {
+    let ok = true;
+    do {
+      ok = await flushBatch(token);
+    } while (ok && token === sessionToken && currentTripId !== null && pending.length > 0);
+    lastOk = ok;
+  };
+  flushInFlight = run().finally(() => {
+    flushInFlight = null;
+    // Only chain another flush if the last one succeeded: a failing store must
+    // be retried by the periodic timer, not in a tight loop.
+    if (lastOk && snap.status === 'recording' && currentTripId && pending.length >= 40) {
+      void flushPoints();
+    }
+  });
+  return flushInFlight;
+}
+
+/** Wait until no flush is still writing, e.g. before deleting a trip. */
+async function waitForFlush(): Promise<void> {
+  while (flushInFlight) {
+    const inFlight = flushInFlight;
+    await inFlight;
   }
 }
 
@@ -144,7 +215,7 @@ function gpsStatusFor(accuracy: number | null): GpsStatus {
 }
 
 function onFix(pos: GeolocationPosition): void {
-  const accuracy = isFinite(pos.coords.accuracy) ? pos.coords.accuracy : null;
+  const accuracy = isFiniteNumber(pos.coords.accuracy) ? pos.coords.accuracy : null;
   const res = applyFix(state, {
     lat: pos.coords.latitude,
     lng: pos.coords.longitude,
@@ -170,7 +241,9 @@ function onFix(pos: GeolocationPosition): void {
   }
 
   diag.status = gpsStatusFor(accuracy);
-  setSnap({ gps: diag, error: null });
+  // Keep a storage error visible until a later flush succeeds; do not let a
+  // fresh GPS fix hide a failure to persist points.
+  setSnap({ gps: diag, error: storageError });
 }
 
 function onGeoError(err: GeolocationPositionError): void {
@@ -326,11 +399,14 @@ function stopTimers(): void {
 }
 
 function beginSession(tripId: string, startTs: number, points: TrackPoint[], initialState: IncrementalState): void {
+  sessionToken += 1;
   currentTripId = tripId;
   startedAt = startTs;
   allPoints = [...points];
   mapPoints = points.map((p) => ({ lat: p.lat, lng: p.lng, speed: p.speed * 3.6 }));
   pending = [];
+  activeBatch = [];
+  storageError = null;
   state = initialState;
   diag = { ...zeroGps, status: 'searching' };
   lastWatchStart = Date.now();
@@ -385,11 +461,32 @@ export async function endTrip(options: EndTripOptions = {}): Promise<string | nu
   setSnap({ status: 'finishing' });
   stopTimers();
   await releaseWake();
+  // Wait for any periodic flush already in flight, then drain the rest.
   await flushPoints();
   if (pending.length) {
-    await db.points.bulkAdd(pending.map((p) => ({ ...p, tripId })));
-    pending = [];
+    // A transient storage failure must not lose GPS points. Retry briefly
+    // before giving up on ending the trip.
+    for (let attempt = 0; attempt < 2 && pending.length; attempt++) {
+      await new Promise((resolve) => setTimeout(resolve, 250));
+      await flushPoints();
+    }
   }
+  if (pending.length) {
+    // Still unsaved: keep the trip recording so the points remain queued and
+    // can be retried. Never finish a trip with unpersisted fixes outstanding.
+    setSnap({ status: 'recording' });
+    beginWatch();
+    startTimers();
+    void requestWake();
+    throw new Error('Could not save all GPS points. The drive is still recording — please try again.');
+  }
+
+  // No flush may write to this trip from here on: the token change makes any
+  // late callback a no-op and the trip row update below uses the saved id.
+  currentTripId = null;
+  sessionToken += 1;
+  activeBatch = [];
+  pending = [];
 
   const endedAt = Date.now();
   const stats = statsFromState(state, startedAt, endedAt);
@@ -402,41 +499,52 @@ export async function endTrip(options: EndTripOptions = {}): Promise<string | nu
   const elapsedHours = Math.max(0, (endedAt - startedAt) / 3600000);
   const movingHours = stats.movingS / 3600;
 
-  await db.trips.update(tripId, {
-    endedAt,
-    distanceKm,
-    movingS: stats.movingS,
-    idleS: stats.idleS,
-    topSpeed: stats.topSpeed,
-    avgSpeed: elapsedHours > 0 ? distanceKm / elapsedHours : 0,
-    movingAvg: movingHours > 0 ? distanceKm / movingHours : 0,
-    odoEnd,
-    notes: options.notes ?? trip?.notes ?? ''
-  });
+  try {
+    await db.trips.update(tripId, {
+      endedAt,
+      distanceKm,
+      movingS: stats.movingS,
+      idleS: stats.idleS,
+      topSpeed: stats.topSpeed,
+      avgSpeed: elapsedHours > 0 ? distanceKm / elapsedHours : 0,
+      movingAvg: movingHours > 0 ? distanceKm / movingHours : 0,
+      odoEnd,
+      notes: options.notes ?? trip?.notes ?? ''
+    });
 
-  const stops = detectStops(allPoints);
-  if (stops.length) {
-    await db.stops.bulkAdd(
-      stops.map((s) => ({
-        tripId,
-        place: '',
-        lat: s.lat,
-        lng: s.lng,
-        arriveAt: s.arriveAt,
-        departAt: s.departAt,
-        dwellS: s.dwellS
-      }))
-    );
+    const stops = detectStops(allPoints);
+    if (stops.length) {
+      await db.stops.bulkAdd(
+        stops.map((s) => ({
+          tripId,
+          place: '',
+          lat: s.lat,
+          lng: s.lng,
+          arriveAt: s.arriveAt,
+          departAt: s.departAt,
+          dwellS: s.dwellS
+        }))
+      );
+    }
+
+    await setSetting('activeTripId', null);
+  } catch (err) {
+    // Points are already persisted. Put the session back into a usable state
+    // instead of leaving the UI stuck in "finishing" with an orphaned trip.
+    sessionToken += 1;
+    currentTripId = tripId;
+    setSnap({ status: 'recording' });
+    beginWatch();
+    startTimers();
+    void requestWake();
+    throw err;
   }
-
-  await setSetting('activeTripId', null);
-  currentTripId = null;
   startedAt = 0;
   state = emptyState();
   allPoints = [];
   mapPoints = [];
-  pending = [];
   diag = { ...zeroGps };
+  storageError = null;
   setSnap({
     status: 'idle',
     tripId: null,
@@ -456,17 +564,23 @@ export async function discardTrip(): Promise<void> {
   const tripId = currentTripId;
   stopTimers();
   await releaseWake();
+  // Cancel (token bump) and then wait for any in-flight flush before deleting,
+  // so a late batch cannot resurrect points for a discarded trip.
+  currentTripId = null;
+  sessionToken += 1;
+  await waitForFlush();
+  activeBatch = [];
+  pending = [];
   await db.points.where('tripId').equals(tripId).delete();
   await db.stops.where('tripId').equals(tripId).delete();
   await db.trips.delete(tripId);
   await setSetting('activeTripId', null);
-  currentTripId = null;
   startedAt = 0;
   state = emptyState();
   allPoints = [];
   mapPoints = [];
-  pending = [];
   diag = { ...zeroGps };
+  storageError = null;
   setSnap({
     status: 'idle',
     tripId: null,

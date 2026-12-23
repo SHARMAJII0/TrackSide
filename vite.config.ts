@@ -17,10 +17,10 @@ export default defineConfig(({ mode }) => {
           name: 'TrackSide — trips, fuel & mileage',
           short_name: 'TrackSide',
           description: 'Private offline logbook for trips, fuel bills and mileage.',
-          theme_color: '#0b0c0f',
-          background_color: '#0b0c0f',
+          theme_color: '#0c1017',
+          background_color: '#0c1017',
           display: 'standalone',
-          orientation: 'portrait',
+          orientation: 'any',
           start_url: base,
           scope: base,
           shortcuts: [

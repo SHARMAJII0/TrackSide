@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react';
+import { useEffect, useId, useRef, type ReactNode } from 'react';
 import { useObjectUrl } from '../lib/hooks';
 
 const paths: Record<string, string[]> = {
@@ -71,18 +71,26 @@ export function Card({
   title,
   action,
   children,
-  className = ''
+  className = '',
+  ariaLabel
 }: {
   title?: ReactNode;
   action?: ReactNode;
   children: ReactNode;
   className?: string;
+  ariaLabel?: string;
 }) {
+  const titleId = useId();
+  const label = typeof title === 'string' ? title : ariaLabel;
   return (
-    <section className={`card ${className}`}>
+    <section
+      className={`card ${className}`}
+      aria-label={!title || typeof title !== 'string' ? label : undefined}
+      aria-labelledby={typeof title === 'string' ? titleId : undefined}
+    >
       {(title || action) && (
         <div className="card-head">
-          {title && <h2>{title}</h2>}
+          {title && <h2 id={typeof title === 'string' ? titleId : undefined}>{title}</h2>}
           {action}
         </div>
       )}
@@ -102,10 +110,12 @@ export function Stat({
   value: ReactNode;
   unit?: string;
   hint?: string;
-  tone?: 'red' | 'green' | 'amber';
+  tone?: 'danger' | 'success' | 'warning' | 'red' | 'green' | 'amber';
 }) {
+  const toneClass =
+    tone === 'red' ? 'danger' : tone === 'green' ? 'success' : tone === 'amber' ? 'warning' : tone;
   return (
-    <div className={`stat ${tone ? `tone-${tone}` : ''}`}>
+    <div className={`stat ${toneClass ? `tone-${toneClass}` : ''}`}>
       <div className="stat-label">{label}</div>
       <div className="stat-value num">
         {value}
@@ -143,23 +153,34 @@ export function Empty({
   icon = 'info',
   title,
   body,
-  children
+  children,
+  headingLevel = 2
 }: {
   icon?: string;
   title: string;
   body?: string;
   children?: ReactNode;
+  headingLevel?: 2 | 3 | 'div';
 }) {
+  const Heading = headingLevel === 'div' ? 'div' : (`h${headingLevel}` as 'h2' | 'h3');
   return (
     <div className="empty">
       <div className="empty-icon">
         <Icon name={icon} size={26} />
       </div>
-      <h3>{title}</h3>
+      <Heading className={headingLevel === 'div' ? 'empty-title' : undefined}>{title}</Heading>
       {body && <p>{body}</p>}
       {children}
     </div>
   );
+}
+
+function getFocusable(root: HTMLElement): HTMLElement[] {
+  return Array.from(
+    root.querySelectorAll<HTMLElement>(
+      'button:not([disabled]), [href], input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
+    )
+  ).filter((el) => !el.hasAttribute('disabled') && el.getAttribute('aria-hidden') !== 'true');
 }
 
 export function Modal({
@@ -167,21 +188,89 @@ export function Modal({
   title,
   onClose,
   children,
-  footer
+  footer,
+  busy = false,
+  dismissible = true
 }: {
   open: boolean;
   title: string;
   onClose: () => void;
   children: ReactNode;
   footer?: ReactNode;
+  busy?: boolean;
+  dismissible?: boolean;
 }) {
+  const panelRef = useRef<HTMLDivElement>(null);
+  const titleId = useId();
+  const canDismiss = dismissible && !busy;
+
+  useEffect(() => {
+    if (!open) return;
+    const previous = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const previousOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    const focusTimer = window.setTimeout(() => {
+      const panel = panelRef.current;
+      if (!panel) return;
+      const focusable = getFocusable(panel);
+      (focusable[0] ?? panel).focus();
+    }, 0);
+
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (!panelRef.current) return;
+      if (event.key === 'Escape') {
+        if (canDismiss) {
+          event.preventDefault();
+          onClose();
+        }
+        return;
+      }
+      if (event.key !== 'Tab') return;
+      const focusable = getFocusable(panelRef.current);
+      if (focusable.length === 0) {
+        event.preventDefault();
+        panelRef.current.focus();
+        return;
+      }
+      const first = focusable[0];
+      const last = focusable[focusable.length - 1];
+      const active = document.activeElement;
+      if (event.shiftKey) {
+        if (active === first || !panelRef.current.contains(active)) {
+          event.preventDefault();
+          last.focus();
+        }
+      } else if (active === last) {
+        event.preventDefault();
+        first.focus();
+      }
+    };
+
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.clearTimeout(focusTimer);
+      document.removeEventListener('keydown', onKeyDown);
+      document.body.style.overflow = previousOverflow;
+      previous?.focus?.();
+    };
+  }, [open, canDismiss, onClose]);
+
   if (!open) return null;
   return (
-    <div className="modal-backdrop" role="dialog" aria-modal="true" aria-label={title} onClick={onClose}>
-      <div className="modal" onClick={(e) => e.stopPropagation()}>
+    <div
+      className="modal-backdrop"
+      role="dialog"
+      aria-modal="true"
+      aria-label={title}
+      aria-labelledby={titleId}
+      onClick={() => {
+        if (canDismiss) onClose();
+      }}
+    >
+      <div className="modal" ref={panelRef} tabIndex={-1} onClick={(e) => e.stopPropagation()}>
         <div className="modal-head">
-          <h2>{title}</h2>
-          <button type="button" className="icon-btn" aria-label="Close" onClick={onClose}>
+          <h2 id={titleId}>{title}</h2>
+          <button type="button" className="icon-btn" aria-label="Close" onClick={onClose} disabled={!canDismiss}>
             <Icon name="x" />
           </button>
         </div>
@@ -237,15 +326,27 @@ export function PhotoField({
         {url ? <img src={url} alt={label} /> : <span className="photo-empty">No photo</span>}
       </div>
       <div className="photo-actions">
-        <label className={`btn sm ghost ${disabled ? 'disabled' : ''}`}>
+        <label
+          className={`btn sm ghost ${disabled ? 'disabled' : ''}`}
+          style={{ position: 'relative', overflow: 'hidden' }}
+          aria-disabled={disabled || undefined}
+        >
           <Icon name="camera" size={16} />
           {blob ? 'Retake' : 'Take photo'}
           <input
             type="file"
             accept="image/*"
             capture="environment"
-            hidden
+            aria-label={label}
             disabled={disabled}
+            style={{
+              position: 'absolute',
+              inset: 0,
+              width: '100%',
+              height: '100%',
+              opacity: 0,
+              cursor: disabled ? 'not-allowed' : 'pointer'
+            }}
             onChange={(e) => {
               const file = e.target.files?.[0];
               if (file) onChange(file);
@@ -266,26 +367,52 @@ export function PhotoField({
 export function Segmented<T extends string>({
   value,
   options,
-  onChange
+  onChange,
+  ariaLabel
 }: {
   value: T;
   options: { value: T; label: string }[];
   onChange: (value: T) => void;
+  ariaLabel?: string;
 }) {
+  const refs = useRef<Array<HTMLButtonElement | null>>([]);
+
+  const onKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
+    const current = options.findIndex((o) => o.value === value);
+    if (current < 0) return;
+    let next = current;
+    if (event.key === 'ArrowRight' || event.key === 'ArrowDown') next = (current + 1) % options.length;
+    else if (event.key === 'ArrowLeft' || event.key === 'ArrowUp') next = (current - 1 + options.length) % options.length;
+    else if (event.key === 'Home') next = 0;
+    else if (event.key === 'End') next = options.length - 1;
+    else return;
+    event.preventDefault();
+    const nextValue = options[next].value;
+    onChange(nextValue);
+    refs.current[next]?.focus();
+  };
+
   return (
-    <div className="segmented" role="tablist">
-      {options.map((opt) => (
-        <button
-          key={opt.value}
-          type="button"
-          role="tab"
-          aria-selected={value === opt.value}
-          className={value === opt.value ? 'active' : ''}
-          onClick={() => onChange(opt.value)}
-        >
-          {opt.label}
-        </button>
-      ))}
+    <div className="segmented" role="radiogroup" aria-label={ariaLabel} onKeyDown={onKeyDown}>
+      {options.map((opt, i) => {
+        const selected = value === opt.value;
+        return (
+          <button
+            key={opt.value}
+            ref={(el) => {
+              refs.current[i] = el;
+            }}
+            type="button"
+            role="radio"
+            aria-checked={selected}
+            tabIndex={selected ? 0 : -1}
+            className={selected ? 'active' : ''}
+            onClick={() => onChange(opt.value)}
+          >
+            {opt.label}
+          </button>
+        );
+      })}
     </div>
   );
 }

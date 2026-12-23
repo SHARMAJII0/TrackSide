@@ -1,5 +1,11 @@
 import { db } from './db';
 
+/** Strict finite-number check shared by the import, fuel and recorder paths.
+ *  Unlike the global isFinite() it does not coerce strings or null. */
+export function isFiniteNumber(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value);
+}
+
 export interface TrackPoint {
   t: number;
   lat: number;
@@ -90,11 +96,11 @@ export interface FixResult {
 }
 
 export function applyFix(state: IncrementalState, fix: FixInput): FixResult {
-  if (!isFinite(fix.lat) || !isFinite(fix.lng)) {
+  if (!isFiniteNumber(fix.lat) || !isFiniteNumber(fix.lng)) {
     return { accepted: false, counted: false, point: null, state, reason: 'invalid' };
   }
 
-  const accuracy = isFinite(fix.accuracy) && fix.accuracy >= 0 ? fix.accuracy : Infinity;
+  const accuracy = isFiniteNumber(fix.accuracy) && fix.accuracy >= 0 ? fix.accuracy : Infinity;
 
   // Coarse location (e.g. "Precise location" turned off) or garbage. Drop it so
   // the route does not jump around, but report the reason so the UI can warn.
@@ -149,7 +155,7 @@ export function applyFix(state: IncrementalState, fix: FixInput): FixResult {
 
   const derivedMs = dtS > 0 ? distM / dtS : 0;
   let speedMs =
-    fix.speed !== null && isFinite(fix.speed) && fix.speed >= 0 ? fix.speed : derivedMs;
+    fix.speed !== null && isFiniteNumber(fix.speed) && fix.speed >= 0 ? fix.speed : derivedMs;
   if (speedMs > MAX_SPEED_KMH / 3.6) speedMs = derivedMs;
 
   const recent = [...state.recentSpeeds, speedMs].slice(-5);
@@ -229,25 +235,55 @@ export function detectStops(points: TrackPoint[]): DetectedStop[] {
   return stops;
 }
 
+const GEOCODE_DELAY_MS = 1100;
+const GEOCODE_MAX_ATTEMPTS = 2;
+const HTML_ESCAPES: Record<string, string> = {
+  '&': '&amp;',
+  '<': '&lt;',
+  '>': '&gt;',
+  '"': '&quot;',
+  "'": '&#39;'
+};
+
+/** Nominatim strings are untrusted: they end up in map tooltips as HTML. Keep
+ *  ordinary names untouched but neutralise markup and HTML special characters. */
+function escapePlaceName(value: string): string {
+  return value
+    .replace(/[\u0000-\u001f\u007f]/g, ' ')
+    .trim()
+    .replace(/[&<>"']/g, (ch) => HTML_ESCAPES[ch] ?? ch);
+}
+
+function delay(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
 export async function geocodeStops(tripId: string): Promise<void> {
   const stops = await db.stops.where('tripId').equals(tripId).toArray();
   for (const stop of stops) {
     if (stop.place) continue;
-    try {
-      const url = `https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=${stop.lat}&lon=${stop.lng}&zoom=16`;
-      const res = await fetch(url, { headers: { Accept: 'application/json' } });
-      if (!res.ok) continue;
-      const json = (await res.json()) as { name?: string; display_name?: string };
-      const label =
-        json.name && json.name.trim().length > 0
-          ? json.name
-          : (json.display_name || '').split(',').slice(0, 2).join(',').trim();
-      if (label && stop.id !== undefined) {
-        await db.stops.update(stop.id, { place: label });
+    // One short retry for a transient network/server error, then move on to the
+    // remaining stops. No unbounded retry loop.
+    for (let attempt = 0; attempt < GEOCODE_MAX_ATTEMPTS; attempt++) {
+      if (attempt > 0) await delay(GEOCODE_DELAY_MS * (attempt + 1));
+      try {
+        const url = `https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=${stop.lat}&lon=${stop.lng}&zoom=16`;
+        const res = await fetch(url, { headers: { Accept: 'application/json' } });
+        if (!res.ok) continue;
+        const json = (await res.json()) as { name?: unknown; display_name?: unknown };
+        const name = typeof json.name === 'string' ? json.name.trim() : '';
+        const display = typeof json.display_name === 'string' ? json.display_name : '';
+        const label = name || display.split(',').slice(0, 2).join(',').trim();
+        const safe = label ? escapePlaceName(label) : '';
+        if (safe && stop.id !== undefined) {
+          await db.stops.update(stop.id, { place: safe });
+        }
+        break;
+      } catch {
+        // Try this stop once more, then continue with the next one.
       }
-    } catch {
-      return;
     }
-    await new Promise((r) => setTimeout(r, 1100));
+    // Nominatim's usage policy asks for no more than one request per second.
+    await delay(GEOCODE_DELAY_MS);
   }
 }

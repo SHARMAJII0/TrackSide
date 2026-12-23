@@ -25,6 +25,7 @@ export function TripDetail({ id }: { id: string }) {
   const [notes, setNotes] = useState('');
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [copied, setCopied] = useState(false);
+  const [saveStatus, setSaveStatus] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   const tripId = trip?.id;
@@ -54,13 +55,24 @@ export function TripDetail({ id }: { id: string }) {
   const duration = ((trip.endedAt ?? Date.now()) - trip.startedAt) / 1000;
   const toggleTag = async (tag: string) => {
     const tags = trip.tags.includes(tag) ? trip.tags.filter((t) => t !== tag) : [...trip.tags, tag];
-    await db.trips.update(id, { tags });
+    setError(null);
+    try {
+      await db.trips.update(id, { tags });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not update this tag.');
+    }
   };
 
   const saveNotes = async () => {
-    await db.trips.update(id, { notes });
-    setError('Saved');
-    setTimeout(() => setError(null), 1600);
+    setError(null);
+    try {
+      await db.trips.update(id, { notes });
+      setSaveStatus('Saved');
+      setTimeout(() => setSaveStatus(null), 1600);
+    } catch (err) {
+      setSaveStatus(null);
+      setError(err instanceof Error ? err.message : 'Could not save notes.');
+    }
   };
 
   const share = async () => {
@@ -73,16 +85,26 @@ export function TripDetail({ id }: { id: string }) {
       await navigator.clipboard.writeText(text);
       setCopied(true);
       setTimeout(() => setCopied(false), 1800);
-    } catch {
+    } catch (err) {
+      // Cancelling the native share sheet is not a failure.
+      if (err && typeof err === 'object' && 'name' in err && (err as { name?: string }).name === 'AbortError') return;
       setError('Could not share on this device.');
     }
   };
 
   const remove = async () => {
-    await db.points.where('tripId').equals(id).delete();
-    await db.stops.where('tripId').equals(id).delete();
-    await db.trips.delete(id);
-    nav({ name: 'history' });
+    setError(null);
+    try {
+      await db.transaction('rw', db.points, db.stops, db.trips, async () => {
+        await db.points.where('tripId').equals(id).delete();
+        await db.stops.where('tripId').equals(id).delete();
+        await db.trips.delete(id);
+      });
+      setConfirmDelete(false);
+      nav({ name: 'history' });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not delete this drive.');
+    }
   };
 
   return (
@@ -104,6 +126,8 @@ export function TripDetail({ id }: { id: string }) {
           </div>
         }
       />
+
+      {error && <div className="alert error" role="alert">{error}</div>}
 
       {points.length > 0 ? (
         <MapView
@@ -198,6 +222,7 @@ export function TripDetail({ id }: { id: string }) {
                 key={tag}
                 type="button"
                 className={`chip ${trip.tags.includes(tag) ? 'active' : ''}`}
+                aria-pressed={trip.tags.includes(tag)}
                 onClick={() => void toggleTag(tag)}
               >
                 {tag}
@@ -208,15 +233,18 @@ export function TripDetail({ id }: { id: string }) {
         </Card>
 
         <Card title="Notes">
-          <textarea
-            className="input"
-            rows={4}
-            placeholder="Toll, traffic, passengers, anything worth remembering…"
-            value={notes}
-            onChange={(e) => setNotes(e.target.value)}
-          />
+          <label className="field">
+            <span className="field-label">Notes</span>
+            <textarea
+              className="input"
+              rows={4}
+              placeholder="Toll, traffic, passengers, anything worth remembering…"
+              value={notes}
+              onChange={(e) => setNotes(e.target.value)}
+            />
+          </label>
           <div className="row-between">
-            <span className={`status ${error === 'Saved' ? 'ok' : 'err'}`}>{error ?? ''}</span>
+            <span className="status ok" role="status">{saveStatus ?? ''}</span>
             <button type="button" className="btn primary sm" onClick={() => void saveNotes()}>
               Save notes
             </button>
@@ -234,10 +262,20 @@ export function TripDetail({ id }: { id: string }) {
       <Modal
         open={confirmDelete}
         title="Delete this drive?"
-        onClose={() => setConfirmDelete(false)}
+        onClose={() => {
+          setError(null);
+          setConfirmDelete(false);
+        }}
         footer={
           <>
-            <button type="button" className="btn ghost" onClick={() => setConfirmDelete(false)}>
+            <button
+              type="button"
+              className="btn ghost"
+              onClick={() => {
+                setError(null);
+                setConfirmDelete(false);
+              }}
+            >
               Cancel
             </button>
             <button type="button" className="btn danger" onClick={() => void remove()}>

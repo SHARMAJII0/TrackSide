@@ -75,6 +75,7 @@ export function Drive() {
   const [odoEnd, setOdoEnd] = useState('');
   const [notes, setNotes] = useState('');
   const [formError, setFormError] = useState<string | null>(null);
+  const [discardError, setDiscardError] = useState<string | null>(null);
   const [permission, setPermission] = useState<PermissionState | 'unknown'>('unknown');
 
   const fills = useLiveQuery(async () => {
@@ -110,11 +111,20 @@ export function Drive() {
   const waitTooLong = fixAgeS === null && elapsed > 12;
 
   const begin = async () => {
-    setBusy(true);
     setFormError(null);
+    const raw = odoStart.trim();
+    let startValue: number | undefined;
+    if (raw) {
+      const parsed = Number(raw);
+      if (!Number.isFinite(parsed) || parsed < 0) {
+        setFormError('Starting odometer must be a number of at least 0.');
+        return;
+      }
+      startValue = parsed;
+    }
+    setBusy(true);
     try {
-      const parsed = Number(odoStart);
-      await startTrip(vehicle.id, isFinite(parsed) ? parsed : undefined);
+      await startTrip(vehicle.id, startValue);
     } catch (err) {
       setFormError(err instanceof Error ? err.message : 'Could not start recording.');
     } finally {
@@ -123,11 +133,26 @@ export function Drive() {
   };
 
   const finish = async () => {
-    setBusy(true);
     setFormError(null);
-    const parsed = odoEnd.trim() ? Number(odoEnd) : undefined;
+    const raw = odoEnd.trim();
+    let endValue: number | undefined;
+    if (raw) {
+      const parsed = Number(raw);
+      if (!Number.isFinite(parsed) || parsed < 0) {
+        setFormError('Ending odometer must be a number of at least 0.');
+        return;
+      }
+      endValue = parsed;
+    }
+    setBusy(true);
     try {
-      const id = await endTrip({ odoEnd: parsed, notes });
+      const current = rec.tripId ? await db.trips.get(rec.tripId) : undefined;
+      const startValue = current?.odoStart;
+      if (endValue !== undefined && startValue !== undefined && endValue < startValue) {
+        setFormError('Ending odometer cannot be lower than the starting odometer.');
+        return;
+      }
+      const id = await endTrip({ odoEnd: endValue, notes });
       setFinishOpen(false);
       setNotes('');
       setOdoEnd('');
@@ -141,9 +166,12 @@ export function Drive() {
 
   const discard = async () => {
     setBusy(true);
+    setDiscardError(null);
     try {
       await discardTrip();
       setDiscardOpen(false);
+    } catch (err) {
+      setDiscardError(err instanceof Error ? err.message : 'Could not discard this recording.');
     } finally {
       setBusy(false);
     }
@@ -164,7 +192,7 @@ export function Drive() {
           </div>
         )}
         {permission === 'denied' && (
-          <div className="alert warn">
+          <div className="alert warn" role="alert">
             Location is blocked for this site. Open your browser settings, allow location for TrackSide, then reload.
           </div>
         )}
@@ -203,7 +231,7 @@ export function Drive() {
               />
               <span className="field-hint">Enter it now and the end reading later for odometer-accurate distance.</span>
             </label>
-            {formError && <div className="alert error">{formError}</div>}
+            {formError && <div className="alert error" role="alert">{formError}</div>}
             <button type="button" className="btn primary block lg" onClick={() => void begin()} disabled={busy}>
               <Icon name="drive" size={19} />
               {busy ? 'Starting…' : 'Start recording'}
@@ -246,14 +274,14 @@ export function Drive() {
       )}
 
       {waitTooLong && gps.status !== 'coarse' && (
-        <div className="alert info">
+        <div className="alert info" role="status">
           Still waiting for the first GPS fix. Go outdoors, make sure location is on, and keep TrackSide open.
           It retries automatically.
         </div>
       )}
 
       {gps.status === 'weak' && (
-        <div className="alert warn">
+        <div className="alert warn" role="status">
           GPS accuracy is low (±{gps.accuracy !== null ? Math.round(gps.accuracy) : '?'} m). Poor fixes are being
           skipped, so distance may lag until the signal improves.
           {gps.accuracy !== null && gps.accuracy > 100 && (
@@ -277,10 +305,26 @@ export function Drive() {
       </div>
 
       <div className="row-actions sticky-actions">
-        <button type="button" className="btn danger" onClick={() => setDiscardOpen(true)} disabled={busy}>
+        <button
+          type="button"
+          className="btn danger"
+          onClick={() => {
+            setDiscardError(null);
+            setDiscardOpen(true);
+          }}
+          disabled={busy}
+        >
           Discard
         </button>
-        <button type="button" className="btn primary" onClick={() => setFinishOpen(true)} disabled={busy || rec.status === 'finishing'}>
+        <button
+          type="button"
+          className="btn primary"
+          onClick={() => {
+            setFormError(null);
+            setFinishOpen(true);
+          }}
+          disabled={busy || rec.status === 'finishing'}
+        >
           <Icon name="check" size={18} />
           Finish drive
         </button>
@@ -289,7 +333,10 @@ export function Drive() {
       <Modal
         open={finishOpen}
         title="Finish this drive"
-        onClose={() => setFinishOpen(false)}
+        onClose={() => {
+          setFormError(null);
+          setFinishOpen(false);
+        }}
         footer={
           <>
             <button type="button" className="btn ghost" onClick={() => setFinishOpen(false)} disabled={busy}>
@@ -315,7 +362,7 @@ export function Drive() {
             <strong className="num">{Math.round(rec.stats.topSpeed)} km/h</strong>
           </div>
         </div>
-        {formError && <div className="alert error">{formError}</div>}
+        {formError && <div className="alert error" role="alert">{formError}</div>}
         <label className="field">
           <span className="field-label">Ending odometer (optional)</span>
           <input
@@ -343,10 +390,21 @@ export function Drive() {
       <Modal
         open={discardOpen}
         title="Discard this recording?"
-        onClose={() => setDiscardOpen(false)}
+        onClose={() => {
+          setDiscardError(null);
+          setDiscardOpen(false);
+        }}
         footer={
           <>
-            <button type="button" className="btn ghost" onClick={() => setDiscardOpen(false)} disabled={busy}>
+            <button
+              type="button"
+              className="btn ghost"
+              onClick={() => {
+                setDiscardError(null);
+                setDiscardOpen(false);
+              }}
+              disabled={busy}
+            >
               Keep recording
             </button>
             <button type="button" className="btn danger" onClick={() => void discard()} disabled={busy}>
@@ -356,6 +414,7 @@ export function Drive() {
         }
       >
         <p className="muted">The GPS points and stats will be deleted. This cannot be undone.</p>
+        {discardError && <div className="alert error" role="alert">{discardError}</div>}
       </Modal>
     </div>
   );

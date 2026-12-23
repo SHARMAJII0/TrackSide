@@ -27,11 +27,13 @@ export function History() {
     <div className="page">
       <PageHead eyebrow="Logbook" title="Trips" sub={`${trips.length} recorded drive${trips.length === 1 ? '' : 's'}`} />
       {trips.length === 0 ? (
-        <Empty icon="drive" title="Nothing on the board yet" body="Record a drive and it will show up here with distance, timing and top speed.">
-          <button type="button" className="btn primary" onClick={() => nav({ name: 'drive' })}>
-            Start drive
-          </button>
-        </Empty>
+        <div role="status" aria-live="polite">
+          <Empty icon="drive" title="Nothing on the board yet" body="Record a drive and it will show up here with distance, timing and top speed.">
+            <button type="button" className="btn primary" onClick={() => nav({ name: 'drive' })}>
+              Start drive
+            </button>
+          </Empty>
+        </div>
       ) : (
         <div className="trip-groups">
           {groups.map((group) => (

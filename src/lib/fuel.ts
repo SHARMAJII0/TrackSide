@@ -1,4 +1,5 @@
 import type { FuelFill } from './db';
+import { isFiniteNumber } from './geo';
 
 export interface FillRow extends FuelFill {
   kmpl: number | null;
@@ -56,8 +57,9 @@ export function computeFuel(fills: FuelFill[]): FuelSummary {
     rows[i].distanceSince = distance;
     rows[i].litresSince = litres;
     rows[i].costSince = cost;
-    rows[i].kmpl = distance / litres;
-    rows[i].costPerKm = cost / distance;
+    rows[i].kmpl = isFiniteNumber(distance) && isFiniteNumber(litres) ? distance / litres : null;
+    rows[i].costPerKm =
+      isFiniteNumber(cost) && isFiniteNumber(distance) ? cost / distance : null;
   }
 
   const fullIdx = sorted.map((f, i) => (f.isFull ? i : -1)).filter((i) => i >= 0);
@@ -68,12 +70,18 @@ export function computeFuel(fills: FuelFill[]): FuelSummary {
     const distance = sorted[last].odo - sorted[first].odo;
     let litres = 0;
     for (let k = first + 1; k <= last; k++) litres += sorted[k].litres;
-    if (distance > 0 && litres > 0) overallKmpl = distance / litres;
+    if (isFiniteNumber(distance) && isFiniteNumber(litres) && distance > 0 && litres > 0) {
+      overallKmpl = distance / litres;
+    }
   }
 
   const totalSpend = sorted.reduce((s, f) => s + f.amount, 0);
   const totalLitres = sorted.reduce((s, f) => s + f.litres, 0);
-  const totalDistance = fullIdx.length >= 2 ? sorted[fullIdx[fullIdx.length - 1]].odo - sorted[fullIdx[0]].odo : 0;
+  // Fuel-measured distance only (first full tank to last full tank). GPS trip
+  // distance is deliberately not mixed into fuel economy figures.
+  const measuredDistance =
+    fullIdx.length >= 2 ? sorted[fullIdx[fullIdx.length - 1]].odo - sorted[fullIdx[0]].odo : 0;
+  const totalDistance = isFiniteNumber(measuredDistance) && measuredDistance > 0 ? measuredDistance : 0;
   const measured = rows.filter((r) => r.kmpl !== null) as FillRow[];
   let best: FillRow | null = null;
   let worst: FillRow | null = null;
@@ -88,8 +96,12 @@ export function computeFuel(fills: FuelFill[]): FuelSummary {
     totalSpend,
     totalLitres,
     totalDistance,
-    costPerKm: totalDistance > 0 ? totalSpend / totalDistance : null,
-    avgPricePerL: totalLitres > 0 ? totalSpend / totalLitres : null,
+    costPerKm:
+      isFiniteNumber(totalSpend) && totalDistance > 0 ? totalSpend / totalDistance : null,
+    avgPricePerL:
+      isFiniteNumber(totalSpend) && isFiniteNumber(totalLitres) && totalLitres > 0
+        ? totalSpend / totalLitres
+        : null,
     fullCount: fullIdx.length,
     best,
     worst

@@ -16,6 +16,7 @@ export function Fuel() {
   }, [vid]) ?? [];
   const [toDelete, setToDelete] = useState<FuelFill | null>(null);
   const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
 
   const summary = computeFuel(fills);
   const rows = [...summary.rows].sort((a, b) => b.at - a.at);
@@ -25,9 +26,12 @@ export function Fuel() {
   const remove = async () => {
     if (!toDelete) return;
     setBusy(true);
+    setError(null);
     try {
       await db.fills.delete(toDelete.id);
       setToDelete(null);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not delete this fill-up.');
     } finally {
       setBusy(false);
     }
@@ -112,8 +116,11 @@ export function Fuel() {
                     <button
                       type="button"
                       className="icon-btn danger"
-                      aria-label="Delete fill-up"
-                      onClick={() => setToDelete(row)}
+                      aria-label={`Delete fill-up of ${fmtMoney(row.amount, 2)} on ${fmtDate(row.at)}`}
+                      onClick={() => {
+                        setError(null);
+                        setToDelete(row);
+                      }}
                     >
                       <Icon name="trash" size={16} />
                     </button>
@@ -135,13 +142,30 @@ export function Fuel() {
       <Modal
         open={toDelete !== null}
         title="Delete this fill-up?"
-        onClose={() => setToDelete(null)}
+        onClose={() => {
+          setError(null);
+          setToDelete(null);
+        }}
         footer={
           <>
-            <button type="button" className="btn ghost" onClick={() => setToDelete(null)} disabled={busy}>
+            <button
+              type="button"
+              className="btn ghost"
+              onClick={() => {
+                setError(null);
+                setToDelete(null);
+              }}
+              disabled={busy}
+            >
               Cancel
             </button>
-            <button type="button" className="btn danger" onClick={() => void remove()} disabled={busy}>
+            <button
+              type="button"
+              className="btn danger"
+              aria-label={toDelete ? `Delete fill-up of ${fmtMoney(toDelete.amount, 2)} on ${fmtDate(toDelete.at)}` : 'Delete fill-up'}
+              onClick={() => void remove()}
+              disabled={busy}
+            >
               Delete
             </button>
           </>
@@ -150,6 +174,7 @@ export function Fuel() {
         <p className="muted">
           {toDelete ? `${fmtMoney(toDelete.amount, 2)} on ${fmtDate(toDelete.at)} will be removed. Mileage for later fills may change.` : ''}
         </p>
+        {error && <div className="alert error" role="alert">{error}</div>}
       </Modal>
     </div>
   );

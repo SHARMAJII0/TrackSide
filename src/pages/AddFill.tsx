@@ -29,6 +29,15 @@ function plateKey(value: string): string {
   return value.toUpperCase().replace(/[^A-Z0-9]/g, '');
 }
 
+/** Generous per-fill jump limit: beyond this we warn, we never block a fill. */
+const MAX_ODO_JUMP_KM = 50_000;
+const MAX_LITRES = 500;
+const MAX_AMOUNT = 10_000_000;
+
+function statusRole(message: string | null): 'status' | 'alert' {
+  return message && /could not|failed|error|no values|unable/i.test(message) ? 'alert' : 'status';
+}
+
 type DetectedKey = 'odo' | 'litres' | 'amount' | 'price' | 'at' | 'station';
 
 interface Detected {
@@ -58,6 +67,7 @@ export function AddFill() {
   const [billPhoto, setBillPhoto] = useState<Blob | undefined>();
   const [busy, setBusy] = useState<{ odo?: boolean; bill?: boolean }>({});
   const [scanMessage, setScanMessage] = useState<string | null>(null);
+  const [scanFailed, setScanFailed] = useState(false);
   const [odoStatus, setOdoStatus] = useState<string | null>(null);
   const [billStatus, setBillStatus] = useState<string | null>(null);
   const [detected, setDetected] = useState<Detected | null>(null);
@@ -74,6 +84,9 @@ export function AddFill() {
   const billRef = useRef<BillFields | null>(null);
   const odoConfRef = useRef(0);
   const billConfRef = useRef(0);
+  // OCR can finish after the user has edited a field; always read current text.
+  const litresRef = useRef(litres);
+  const amountRef = useRef(amount);
 
   const ocrBusy = Boolean(busy.odo || busy.bill);
   const hasPhotos = Boolean(odoPhoto || billPhoto);
@@ -82,6 +95,11 @@ export function AddFill() {
     if (!vehicle) return [];
     return db.fills.where('vehicleId').equals(vehicle.id).toArray();
   }, [vehicle?.id]) ?? [];
+
+  useEffect(() => {
+    litresRef.current = litres;
+    amountRef.current = amount;
+  }, [litres, amount]);
 
   useEffect(() => {
     if (!priceAuto) return;
@@ -108,10 +126,39 @@ export function AddFill() {
     return { kmpl: distance / totalLitres, distance, totalLitres };
   }, [fills, isFull, odo, litres]);
 
+  // Advisory checks only — none of these block saving a real fill-up.
+  const formWarnings = useMemo(() => {
+    const list: string[] = [];
+    const parsedAt = new Date(at).getTime();
+    if (Number.isFinite(parsedAt) && parsedAt > Date.now() + 5 * 60 * 1000) {
+      list.push('Date & time is in the future. Check it before saving.');
+    }
+    const parsedOdo = Number(odo);
+    const initial = Math.round(vehicle?.initialOdo ?? 0);
+    const previous = fills.reduce((max, f) => Math.max(max, f.odo), initial);
+    if (odo.trim() && Number.isFinite(parsedOdo) && parsedOdo >= 0 && previous > 0) {
+      if (parsedOdo < previous) {
+        list.push(`Odometer is below the last known reading (${previous.toLocaleString('en-IN')} km). Check for a missing digit.`);
+      } else if (parsedOdo - previous > MAX_ODO_JUMP_KM) {
+        list.push(
+          `Odometer jump of ${Math.round(parsedOdo - previous).toLocaleString('en-IN')} km is unusually large. Check for an extra digit.`
+        );
+      }
+    }
+    const parsedLitres = Number(litres);
+    if (litres.trim() && Number.isFinite(parsedLitres) && parsedLitres > MAX_LITRES) {
+      list.push('Litres look unusually high. Check the pump reading.');
+    }
+    const parsedAmount = Number(amount);
+    if (amount.trim() && Number.isFinite(parsedAmount) && parsedAmount > MAX_AMOUNT) {
+      list.push('Amount looks unusually high. Check the bill total.');
+    }
+    return list;
+  }, [at, odo, litres, amount, fills, vehicle?.initialOdo]);
+
   const maxOdo = fills.reduce((max, f) => Math.max(max, f.odo), 0);
   // The last known reading helps the scanner reject a missing leading digit.
   const knownOdo = Math.max(maxOdo, Math.round(vehicle?.initialOdo ?? 0));
-  const lowerThanLast = Number(odo) > 0 && maxOdo > 0 && Number(odo) < maxOdo;
 
   if (!vehicle) return null;
 
@@ -211,8 +258,8 @@ export function AddFill() {
     if (fields.pricePerL !== null) found++;
 
     if (!edited.current.has('price')) {
-      const knownLitres = nextApplied.litres === false ? Number(litres) : fields.litres;
-      const knownAmount = nextApplied.amount === false ? Number(amount) : fields.amount;
+      const knownLitres = nextApplied.litres === false ? Number(litresRef.current) : fields.litres;
+      const knownAmount = nextApplied.amount === false ? Number(amountRef.current) : fields.amount;
       if (knownLitres !== null && knownAmount !== null && knownLitres > 0) {
         setPriceAuto(true);
         nextApplied.price = true;
@@ -242,12 +289,13 @@ export function AddFill() {
     return found;
   };
 
-  const scanOdometer = async (photo?: Blob) => {
+  const scanOdometer = async (photo?: Blob): Promise<boolean> => {
     const blob = photo ?? odoPhoto;
-    if (!blob) return;
+    if (!blob) return false;
     setBusy((prev) => ({ ...prev, odo: true }));
     setOdoStatus('Starting scanner…');
     setScanMessage(null);
+    setScanFailed(false);
     try {
       const result = await readOdometer(blob, setOdoStatus, { known: knownOdo });
       const value = result.value;
@@ -271,19 +319,22 @@ export function AddFill() {
         setOdoStatus('Could not read the digits. Try a closer, straighter photo or type it manually.');
       }
       refreshWarnings();
+      return value !== null;
     } catch (err) {
       setOdoStatus(err instanceof Error ? err.message : 'OCR failed.');
+      return false;
     } finally {
       setBusy((prev) => ({ ...prev, odo: false }));
     }
   };
 
-  const scanBill = async (photo?: Blob) => {
+  const scanBill = async (photo?: Blob): Promise<boolean> => {
     const blob = photo ?? billPhoto;
-    if (!blob) return;
+    if (!blob) return false;
     setBusy((prev) => ({ ...prev, bill: true }));
     setBillStatus('Starting scanner…');
     setScanMessage(null);
+    setScanFailed(false);
     try {
       const { fields, text, confidence } = await readBill(blob, setBillStatus);
       billRaw.current = text;
@@ -315,8 +366,10 @@ export function AddFill() {
           : 'Could not read the bill. Enter the values manually or retake the photo.'
       );
       refreshWarnings();
+      return found > 0;
     } catch (err) {
       setBillStatus(err instanceof Error ? err.message : 'OCR failed.');
+      return false;
     } finally {
       setBusy((prev) => ({ ...prev, bill: false }));
     }
@@ -324,9 +377,17 @@ export function AddFill() {
 
   const scanAll = async () => {
     if (!odoPhoto && !billPhoto) return;
-    if (odoPhoto) await scanOdometer(odoPhoto);
-    if (billPhoto) await scanBill(billPhoto);
-    setScanMessage('Scan finished. Check every value before saving.');
+    const results: boolean[] = [];
+    if (odoPhoto) results.push(await scanOdometer(odoPhoto));
+    if (billPhoto) results.push(await scanBill(billPhoto));
+    const total = results.length;
+    const read = results.filter(Boolean).length;
+    setScanFailed(read === 0);
+    setScanMessage(
+      read > 0
+        ? `Scan finished: ${read} of ${total} photos read. Check every value before saving.`
+        : `Scan finished: 0 of ${total} photos read — no values detected. Enter the details manually or retake the photos.`
+    );
   };
 
   const useDetected = (key: DetectedKey) => {
@@ -347,6 +408,11 @@ export function AddFill() {
     setDetected(null);
     setApplied({});
     setWarnings([]);
+    setScanMessage(null);
+    setScanFailed(false);
+    setOdoStatus(null);
+    setBillStatus(null);
+    setError(null);
   };
 
   const save = async () => {
@@ -545,12 +611,12 @@ export function AddFill() {
               </span>
             </label>
 
-            {lowerThanLast && (
-              <div className="alert warn">
-                This odometer is lower than your last fill ({maxOdo.toLocaleString('en-IN')} km). Double-check it.
+            {formWarnings.map((warning) => (
+              <div key={warning} className="alert warn" role="status">
+                {warning}
               </div>
-            )}
-            {error && <div className="alert error">{error}</div>}
+            ))}
+            {error && <div className="alert error" role="alert">{error}</div>}
 
             <div className="save-bar">
               <button type="button" className="btn primary block lg" onClick={() => void save()} disabled={saving}>
@@ -581,7 +647,7 @@ export function AddFill() {
               {ocrBusy ? 'Scanning…' : 'Scan both photos'}
             </button>
             {scanMessage && (
-              <div className="ocr-status" role="status">
+              <div className="ocr-status" role={scanFailed ? 'alert' : 'status'}>
                 {scanMessage}
               </div>
             )}
@@ -632,7 +698,7 @@ export function AddFill() {
               )}
 
               {warnings.map((warning) => (
-                <div key={warning} className="alert warn">
+                <div key={warning} className="alert warn" role="status">
                   {warning}
                 </div>
               ))}
@@ -682,7 +748,7 @@ export function AddFill() {
               Fill the frame with the digits, or tap Crop to select just the odometer. Straight-on and well lit reads best.
             </p>
             {odoStatus && (
-              <div className="ocr-status" role="status">
+              <div className="ocr-status" role={statusRole(odoStatus)}>
                 {busy.odo ? <Spinner label={odoStatus} /> : <span>{odoStatus}</span>}
               </div>
             )}
@@ -732,7 +798,7 @@ export function AddFill() {
               Keep the bill flat and in frame. If a value is missed, tap Crop and select just the bill table.
             </p>
             {billStatus && (
-              <div className="ocr-status" role="status">
+              <div className="ocr-status" role={statusRole(billStatus)}>
                 {busy.bill ? <Spinner label={billStatus} /> : <span>{billStatus}</span>}
               </div>
             )}
